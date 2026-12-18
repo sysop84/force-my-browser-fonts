@@ -9,6 +9,16 @@
  | while trying not to break icon fonts
  |
  | == Changelog ==
+ |     = 1.0.3 - 2026-12-17 =
+ |     - Replace web fonts we can't see in readable CSS (cross-origin stylesheets, e.g. amazon.com) using
+ |       document.fonts, see buildFallbackFontFaceCssStr(). Turn off with $guessUnknownFonts
+ |     - Skip icon fonts by unicode-range, by checking for letters on a canvas, and by more names (Material Symbols,
+ |       KaTeX, MathJax, Glyphicons, Codicons, ...)
+ |     - Recognize more monospace fonts (Fira Code, Source Code Pro, Inconsolata, Iosevka, Hack, Menlo, Monaco)
+ |     - Re-check for new fonts when the page adds stylesheets later
+ |     - Quote font names in generated @font-face rules (names like "Font Awesome 6 Free" were invalid CSS)
+ |     - Add Amazon Ember fonts to manualFonts
+ |
  |     = 1.0.2 - 2024-01-26 =
  |     - Prep for public post to github
  |
@@ -131,6 +141,16 @@
     var fontSansSerif = "Arial";
     var fontSerif = "Georgia";
 
+    var guessUnknownFonts = true;           // Replace web fonts we can't classify from readable CSS (e.g. cross-origin
+                                            // stylesheets like amazon.com) by guessing from their name, see
+                                            // buildFallbackFontFaceCssStr()
+
+    var detectedFontsArr = [];              // Set by buildFontFaceCssStr()
+    var detectedHandledFamilies = [];       // Set by buildFontFaceCssStr()
+    var fallbackHandled = new Set();        // Normalized font names the fallback already replaced or chose to skip
+    var fallbackCssStr = "";
+    var fallbackSheet = null;
+
     var manualFonts = [                     // Add manual fonts here for sites that use cross-origin domains for their
                                             // CSS or webmasters that don't provide a proper fallback font in their stack
         "Skin-market-sans|SANS-SERIF",      // ebay.com/itm/...
@@ -153,6 +173,9 @@
         "GeneralFont|SANS-SERIF",           // filterblade.xyz
         "Motiva Sans|SANS-SERIF",           // store.steampowered.com
         "Poppins|SANS-SERIF",               // fantasypros.com
+        "Amazon Ember|SANS-SERIF",          // amazon.com (CSS is cross-origin on m.media-amazon.com)
+        "Amazon Ember Modern Text|SANS-SERIF",    // amazon.com
+        "Amazon Ember Modern Display|SANS-SERIF", // amazon.com
     ];
     var regexIconFonts =
         new RegExp("(" +
@@ -163,13 +186,31 @@
             "font ?awesome|" +      // Filter for idiot webmasters who use a font stack of "Font Awesome, sans-serif"
             "icomoon|" +            // leaguename.baseball.cbssports.com
             "katfont|" +            // kickasstorrents.to
-            "pcgamer" +             // pcgamer.com
+            "pcgamer|" +            // pcgamer.com
+            "symbols?|" +           // Material Symbols (ligature icons, e.g. the word "search" renders as a magnifier)
+            "material|" +           // Material Icons / Material Design Icons
+            "glyph|" +              // Glyphicons
+            "fontello|" +           //
+            "codicon|" +            // VS Code icons
+            "entypo|" +             //
+            "lucide|" +             //
+            "phosphor|" +           //
+            "katex|" +              // KaTeX math fonts, replacing them breaks formulas
+            "mathjax|" +            // MathJax math fonts
+            "mjx|" +                // MathJax math fonts, e.g. MJXc-TeX-math-I, MJXZERO
+            "^fa[ -]" +             // Font Awesome short names, e.g. "fa-solid-900"
         ")", "i");
     var regexMonospaceFonts =
         new RegExp("(" +
             "mono|" +               // developers.google.com/youtube/iframe_api_reference uses only "Roboto Mono"
             "consolas|" +           //
-            "courier" +             //
+            "courier|" +            //
+            "code|" +               // Fira Code, Source Code Pro, Cascadia Code
+            "inconsolata|" +        //
+            "iosevka|" +            //
+            "\\bhack\\b|" +         // Hack
+            "menlo|" +              //
+            "monaco" +              //
         ")", "i");
     var regexSansSerifFonts =
         new RegExp("(" +
@@ -232,6 +273,11 @@
                                             // addStylesSheet() always takes precendence in the cascade over addStylesTag()
                                             // Running addStylesSheet() twice in this script breaks everything, probably the fault of the function
 
+            if (guessUnknownFonts) {          // Must run after addStylesSheet(), which replaces document.adoptedStyleSheets
+                applyFallbackFonts();
+                watchForLateStylesheets();
+            }
+
             if (debug && !href.match(/(youtube|twitter)/i)) console.log("POST-PROCESSING document.styleSheets for HREF", href, document.styleSheets);
         }, 100);
     }
@@ -243,81 +289,42 @@
 
         for (let i = 0; i < arr.length; i++) {
             let fonts = arr[i].split("|");
+            // [0]: Skin-market-sans
+            // [1]: SANS-SERIF
 
-            //for (let n = 0; n < fonts.length; n++) {
-                //console.log("[" + n + "]: " + fonts[n]);
-                // [0]: Inconsolata
-                // [1]: MONSPACE
-                // [0]: Skin-market-sans
-                // [1]: SANS-SERIF
+            if (fonts[1].match(/^(MONOSPACE|SANS-SERIF|SERIF)$/)) {
+                str += buildReplacementFontFaces(fonts[0], fonts[1], "");
+            }
+        }
+        return str;
+    }
 
-                if (fonts[1].match(/^MONOSPACE$/)) {
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: normal; src: local("' + fontMonospace + '"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: normal; src: local("' + fontMonospace + '"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: normal; src: local("' + fontMonospace + '"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: normal; src: local("' + fontMonospace + '"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: normal; src: local("' + fontMonospace + '"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: normal; src: local("' + fontMonospace + ' Bold"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: normal; src: local("' + fontMonospace + ' Bold"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: normal; src: local("' + fontMonospace + ' Bold"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: normal; src: local("' + fontMonospace + ' Bold"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: normal; src: local("' + fontMonospace + ' Bold"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: italic; src: local("' + fontMonospace + ' Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: italic; src: local("' + fontMonospace + ' Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: italic; src: local("' + fontMonospace + ' Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: italic; src: local("' + fontMonospace + ' Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: italic; src: local("' + fontMonospace + ' Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: italic; src: local("' + fontMonospace + ' Bold Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: italic; src: local("' + fontMonospace + ' Bold Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: italic; src: local("' + fontMonospace + ' Bold Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: italic; src: local("' + fontMonospace + ' Bold Italic"); size-adjust: 81.25%; }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: italic; src: local("' + fontMonospace + ' Bold Italic"); size-adjust: 81.25%; }\n';
-                }
-                else if (fonts[1].match(/^SANS-SERIF$/)) {
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: normal; src: local("' + fontSansSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: normal; src: local("' + fontSansSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: normal; src: local("' + fontSansSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: normal; src: local("' + fontSansSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: normal; src: local("' + fontSansSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: normal; src: local("' + fontSansSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: normal; src: local("' + fontSansSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: normal; src: local("' + fontSansSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: normal; src: local("' + fontSansSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: normal; src: local("' + fontSansSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: italic; src: local("' + fontSansSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: italic; src: local("' + fontSansSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: italic; src: local("' + fontSansSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: italic; src: local("' + fontSansSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: italic; src: local("' + fontSansSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: italic; src: local("' + fontSansSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: italic; src: local("' + fontSansSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: italic; src: local("' + fontSansSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: italic; src: local("' + fontSansSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: italic; src: local("' + fontSansSerif + ' Bold Italic"); }\n';
-                }
-                else if (fonts[1].match(/^SERIF$/)) {
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: normal; src: local("' + fontSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: normal; src: local("' + fontSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: normal; src: local("' + fontSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: normal; src: local("' + fontSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: normal; src: local("' + fontSerif + '"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: normal; src: local("' + fontSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: normal; src: local("' + fontSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: normal; src: local("' + fontSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: normal; src: local("' + fontSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: normal; src: local("' + fontSerif + ' Bold"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 100; font-style: italic; src: local("' + fontSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 200; font-style: italic; src: local("' + fontSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 300; font-style: italic; src: local("' + fontSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 400; font-style: italic; src: local("' + fontSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 500; font-style: italic; src: local("' + fontSerif + ' Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 550; font-style: italic; src: local("' + fontSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 600; font-style: italic; src: local("' + fontSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 700; font-style: italic; src: local("' + fontSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 800; font-style: italic; src: local("' + fontSerif + ' Bold Italic"); }\n';
-                    str += '@font-face { font-display: swap; font-family: ' + fonts[0] + '; font-weight: 900; font-style: italic; src: local("' + fontSerif + ' Bold Italic"); }\n';
-                }
-            //}
+    // buildReplacementFontFaces - @font-face rules that point a site font name at one of our local fonts, for every
+    // weight (100-900, plus 550 where Chromium starts showing bold) in normal and italic
+    //
+    // @param family       string  Site font name, e.g. "Amazon Ember"
+    // @param kind         string  "MONOSPACE" | "SANS-SERIF" | "SERIF"
+    // @param unicodeRange string  Optional unicode-range so we only replace the characters the site font covered
+    //
+    // @return string
+
+    function buildReplacementFontFaces(family, kind, unicodeRange) {
+        let localFont = kind === "MONOSPACE" ? fontMonospace : (kind === "SERIF" ? fontSerif : fontSansSerif);
+        let sizeAdjust = kind === "MONOSPACE" ? " size-adjust: 81.25%;" : "";
+        let range = unicodeRange ? " unicode-range: " + unicodeRange + ";" : "";
+        let quoted = '"' + family.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+        let weights = [100, 200, 300, 400, 500, 550, 600, 700, 800, 900];
+        let styles = ["normal", "italic"];
+        let str = "";
+
+        for (let s = 0; s < styles.length; s++) {
+            for (let w = 0; w < weights.length; w++) {
+                let suffix = (weights[w] >= 550 ? " Bold" : "") + (styles[s] === "italic" ? " Italic" : "");
+
+                str += "@font-face { font-display: swap; font-family: " + quoted + "; " +
+                    "font-weight: " + weights[w] + "; font-style: " + styles[s] + "; " +
+                    'src: local("' + localFont + suffix + '");' + sizeAdjust + range + " }\n";
+            }
         }
         return str;
     }
@@ -984,7 +991,264 @@
 
         deleteAtFontFaceRule(deleteArray);
 
+        detectedFontsArr = fontsArr;            // Used later by buildFallbackFontFaceCssStr()
+        detectedHandledFamilies = deleteArray;
+
         return str;
+    }
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+    // buildFallbackFontFaceCssStr - Replace web fonts the stylesheet scan could not see or classify
+    //
+    // Cross-origin stylesheets can't be read (cssRules throws), so on sites like amazon.com the scan above finds
+    // nothing. document.fonts still lists every @font-face the page loaded, including cross-origin ones, so we go
+    // through it and replace whatever is left over. Safeguards, in order:
+    //   - Fonts the stylesheet scan or manualFonts already handled are left alone
+    //   - Fonts that appear in a readable icon font stack, or whose name matches regexIconFonts, are skipped
+    //   - Fonts whose unicode-range doesn't include the letter "a" are skipped: these are private-use icon fonts
+    //     (e.g. U+E000-F8FF) or subsets for other scripts (e.g. CJK), neither of which Arial etc. can stand in for
+    //   - Fonts that turn out to have no letters of their own (checked on a canvas) are skipped, see
+    //     fontHasOwnLetters(). This catches private-use icon fonts that don't declare a unicode-range.
+    //   - The type comes from a readable font stack containing the font if there is one, else from the name,
+    //     else sans-serif
+    //   - Our replacement copies the site font's unicode-range, so subsets for other scripts keep working
+    //
+    // @return Promise<string> (or "" when document.fonts is unavailable)
+
+    function normalizeFontFamily(name) {
+        return String(name).trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+    }
+
+    function unicodeRangeIncludes(rangeStr, codePoint) {
+        if (!rangeStr) {
+            return true;
+        }
+        return rangeStr.split(",").some(function(part) {
+            let m = part.trim().match(/^u\+([0-9a-f?]+)(?:-([0-9a-f]+))?$/i);
+
+            if (!m) {
+                return false;
+            }
+            let lo = parseInt(m[1].replace(/\?/g, "0"), 16);
+            let hi = m[2] ? parseInt(m[2], 16) : parseInt(m[1].replace(/\?/g, "f"), 16);
+
+            return codePoint >= lo && codePoint <= hi;
+        });
+    }
+
+    function buildFallbackFontFaceCssStr() {
+        if (!document.fonts || !document.fonts.forEach) {
+            return "";
+        }
+        // Type of every font that appears in a readable, classified font stack. Icon wins over everything else.
+
+        let knownKind = {};
+        let kindNames = { "MONOSPACE-FONT": "MONOSPACE", "SANS-SERIF-FONT": "SANS-SERIF", "SERIF-FONT": "SERIF", "ICON-FONT": "ICON" };
+
+        for (let i = 0; i < detectedFontsArr.length; i++) {
+            let items = detectedFontsArr[i].split("|");
+            let kind = kindNames[items[items.length - 1]];
+
+            if (!kind) {
+                continue; // UNKNOWN-FONT
+            }
+            let families = items[0].split(",");
+
+            for (let n = 0; n < families.length; n++) {
+                let key = normalizeFontFamily(families[n]);
+
+                if (key && (kind === "ICON" || !knownKind[key])) {
+                    knownKind[key] = kind;
+                }
+            }
+        }
+
+        // Fonts that already have replacements
+
+        let alreadyReplaced = new Set(detectedHandledFamilies.map(normalizeFontFamily));
+
+        for (let i = 0; i < manualFonts.length; i++) {
+            alreadyReplaced.add(normalizeFontFamily(manualFonts[i].split("|")[0]));
+        }
+        [fontMonospace, fontSansSerif, fontSerif].forEach(function(f) { alreadyReplaced.add(normalizeFontFamily(f)); });
+
+        // Group the page's @font-face entries by font name
+
+        let found = {};
+
+        document.fonts.forEach(function(face) {
+            let key = normalizeFontFamily(face.family);
+
+            if (!key || fallbackHandled.has(key) || alreadyReplaced.has(key)) {
+                return;
+            }
+            if (!found[key]) {
+                found[key] = { name: String(face.family).trim().replace(/^["']|["']$/g, ""), ranges: [], faces: [] };
+            }
+            if (unicodeRangeIncludes(face.unicodeRange, 0x61)) { // 0x61 = "a"
+                found[key].ranges.push(face.unicodeRange || "U+0-10FFFF");
+                found[key].faces.push(face);
+            }
+        });
+
+        let candidates = [];
+        let keys = Object.keys(found);
+
+        for (let i = 0; i < keys.length; i++) {
+            let key = keys[i];
+            let font = found[key];
+            let kind = knownKind[key];
+
+            if (kind === "ICON" || font.name.match(regexIconFonts)) {
+                fallbackHandled.add(key);
+                if (debug) console.log("Fallback: skipping icon font", font.name);
+                continue;
+            }
+            if (!font.ranges.length) {
+                // Don't mark as handled: a later stylesheet may add a face of this font that covers Latin letters
+                if (debug) console.log("Fallback: skipping font without Latin letters", font.name);
+                continue;
+            }
+            if (!kind) {
+                if (font.name.match(regexMonospaceFonts)) {
+                    kind = "MONOSPACE";
+                }
+                else if (font.name.match(regexSansSerifFonts)) {
+                    kind = "SANS-SERIF";
+                }
+                else if (font.name.match(regexSerifFonts)) {
+                    kind = "SERIF";
+                }
+                else {
+                    kind = "SANS-SERIF";
+                }
+            }
+            let ranges = [...new Set(font.ranges)];
+            let unicodeRange = ranges.some(function(r) { return r.match(/^u\+0+-10ffff$/i); }) ? "" : ranges.join(", ");
+
+            fallbackHandled.add(key); // Mark now so an overlapping run doesn't pick this font up again
+            candidates.push({ name: font.name, kind: kind, unicodeRange: unicodeRange, face: pickTestFace(font.faces) });
+        }
+
+        // Icon fonts that keep their icons in the private-use area but don't declare a unicode-range (e.g. VideoJS)
+        // still get here. They have no letters of their own, so load one face per font and check that it really
+        // draws "a-z". Waits at most 3 seconds; a font that hasn't loaded by then is treated as having no letters.
+
+        return Promise.all(candidates.map(function(c) {
+            let loaded = c.face.load().catch(function() {});
+            let timeout = new Promise(function(resolve) { setTimeout(resolve, 3000); });
+
+            return Promise.race([loaded, timeout]);
+        })).then(function() {
+            let str = "";
+
+            for (let i = 0; i < candidates.length; i++) {
+                let c = candidates[i];
+
+                if (!fontHasOwnLetters(c.face)) {
+                    if (debug) console.log("Fallback: skipping font with no letters (icon font?)", c.name);
+                    continue;
+                }
+                str += buildReplacementFontFaces(c.name, c.kind, c.unicodeRange);
+
+                if (debug) console.log("Fallback: replacing", c.name, "as", c.kind, c.unicodeRange);
+            }
+            return str;
+        });
+    }
+
+    // pickTestFace - The face to test: one the page already loaded if possible (no extra download), else regular
+
+    function pickTestFace(faces) {
+        for (let i = 0; i < faces.length; i++) {
+            if (faces[i].status === "loaded") return faces[i];
+        }
+        for (let i = 0; i < faces.length; i++) {
+            if (faces[i].status === "loading") return faces[i];
+        }
+        for (let i = 0; i < faces.length; i++) {
+            if (faces[i].style === "normal" && (faces[i].weight === "normal" || faces[i].weight === "400")) return faces[i];
+        }
+        return faces[0];
+    }
+
+    // fontHasOwnLetters - Draw a-z with this font on a canvas, once falling back to monospace and once to serif. If
+    // the font has its own letters both widths match; if it doesn't, the browser used the two fallbacks and they differ.
+
+    var glyphTestCanvas = null;
+
+    function fontHasOwnLetters(face) {
+        if (face.status !== "loaded") {
+            return false;
+        }
+        glyphTestCanvas = glyphTestCanvas || document.createElement("canvas");
+
+        let ctx = glyphTestCanvas.getContext("2d");
+        let weight = face.weight === "bold" ? 700 : (parseInt(face.weight, 10) || 400);
+        let style = face.style.match(/italic|oblique/) ? "italic" : "normal";
+        let family = '"' + String(face.family).trim().replace(/^["']|["']$/g, "").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+        let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+        ctx.font = style + " " + weight + " 40px " + family + ", monospace";
+        let widthMono = ctx.measureText(text).width;
+
+        ctx.font = style + " " + weight + " 40px " + family + ", serif";
+        let widthSerif = ctx.measureText(text).width;
+
+        return widthMono === widthSerif;
+    }
+
+    // applyFallbackFonts - Add the fallback rules in their own adopted stylesheet. Adopted stylesheets come after all
+    // of the page's own stylesheets, so our @font-face rules win even over stylesheets the page loads later. Safe to
+    // call repeatedly: it only rebuilds the sheet when it finds new fonts.
+
+    function applyFallbackFonts() {
+        let result = buildFallbackFontFaceCssStr();
+
+        Promise.resolve(result).then(function(str) {
+            if (!str) {
+                return;
+            }
+            fallbackCssStr += str;
+
+            if (!fallbackSheet) {
+                fallbackSheet = new CSSStyleSheet();
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets, fallbackSheet];
+            }
+            fallbackSheet.replaceSync(fallbackCssStr);
+        });
+    }
+
+    // watchForLateStylesheets - Re-run applyFallbackFonts() when the page adds stylesheets or starts using new fonts
+    // after we ran. Runs are batched, and only <head> is watched (not the whole page) to keep this cheap on busy sites.
+
+    function watchForLateStylesheets() {
+        let timer = null;
+        let schedule = function() {
+            clearTimeout(timer);
+            timer = setTimeout(applyFallbackFonts, 50);
+        };
+
+        if (document.fonts && document.fonts.addEventListener) {
+            document.fonts.addEventListener("loadingdone", schedule);
+        }
+        if (document.head && window.MutationObserver) {
+            new MutationObserver(function(mutations) {
+                for (let i = 0; i < mutations.length; i++) {
+                    let nodes = mutations[i].addedNodes;
+
+                    for (let n = 0; n < nodes.length; n++) {
+                        if (nodes[n].nodeName === "LINK") {
+                            nodes[n].addEventListener("load", schedule, { once: true });
+                        }
+                        else if (nodes[n].nodeName === "STYLE") {
+                            schedule();
+                        }
+                    }
+                }
+            }).observe(document.head, { childList: true });
+        }
     }
 
 // ---------------------------------------------------------------------------------------------------------------------
