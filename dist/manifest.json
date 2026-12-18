@@ -1,10 +1,11 @@
 {
-    // @link https://developer.chrome.com/docs/extensions/mv2/manifest/
-    // @link https://developer.chrome.com/docs/extensions/mv2/declare_permissions/
+    // @link https://developer.chrome.com/docs/extensions/reference/manifest
+    // @link https://developer.chrome.com/docs/extensions/reference/permissions-list
+    // @link https://developer.chrome.com/docs/extensions/develop/migrate
 
-    "manifest_version": 2,
+    "manifest_version": 3,
     "name": "Force My Browser Fonts",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "description": "A Chrome extension that forces websites to substitute the fonts you choose for serif, sans-serif and monospace, while trying not to break icon fonts",
     "icons": {
         "16": "icon.png",
@@ -13,7 +14,7 @@
         "64": "icon.png",
         "128": "icon.png"
     },
-    "browser_action": {
+    "action": {
         "default_icon": "icon.png"
     },
     "content_scripts": [{
@@ -29,20 +30,16 @@
             "contentScript.js"
         ]
     }],
-    // Keep for reference
-    "content_security_policy": "default-src 'self'; script-src 'self'; style-src *; img-src *; font-src *; connect-src *; media-src *; object-src 'self'; prefetch-src *; child-src *; frame-src *; worker-src *; frame-ancestors *; form-action *",
-    "permissions": [
-        "http://*/*", // Not required
-        "https://*/*", // Not required
-        "activeTab", // Not required
-        "tabs" // Not required
+    // No "content_security_policy": it only applies to extension pages (popups, options), and we have none.
+    // In MV3 it is an object, e.g. "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'" }
 
+    // No "permissions" or "host_permissions": content scripts only need "matches" above. The MV2 version listed
+    // "http://*/*", "https://*/*", "activeTab" and "tabs", all marked "Not required". Host permissions would not help
+    // $getRemoteCss either, because MV3 content script requests follow the page's CORS rules.
+    "permissions": [
         // Reference all permissions
 
-        // "*://*/*",
-        // "http://*/*",
-        // "https://*/*",
-        // "activeTab", // Required by "content_scripts"
+        // "activeTab",
         // "alarms",
         // "background",
         // "bookmarks",
@@ -87,7 +84,7 @@
         // "privacy",
         // "processes",
         // "proxy",
-        // "scripting", // Requires manifest v3
+        // "scripting",
         // "search",
         // "sessions",
         // "signedInDevices",
@@ -97,7 +94,7 @@
         // "system.memory",
         // "system.storage",
         // "tabCapture",
-        // "tabGroups", // Requires manifest v3
+        // "tabGroups",
         // "tabs",
         // "topSites",
         // "tts",
