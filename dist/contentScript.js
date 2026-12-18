@@ -10,6 +10,7 @@
  |
  | == Changelog ==
  |     = 1.0.3 - 2026-12-17 =
+ |     - Migrate to Manifest V3, current Chrome no longer runs MV2 extensions. Drop the unneeded permissions.
  |     - Replace web fonts we can't see in readable CSS (cross-origin stylesheets, e.g. amazon.com) using
  |       document.fonts, see buildFallbackFontFaceCssStr(). Turn off with $guessUnknownFonts
  |     - Skip icon fonts by unicode-range, by checking for letters on a canvas, and by more names (Material Symbols,
